@@ -11,8 +11,8 @@
     <link rel="stylesheet" href="./homework.css?v=20261109-a" />
     <link rel="stylesheet" href="./shell.css?v=20261029-topbar" />
     <link rel="stylesheet" href="./theme.css?v=20261115-logo2" />
-    <script src="./auth.js?v=20261109-tenant"></script>
-    <script>if (window.AppAuth.requireAuth()) window.location.replace('./desk.html' + window.location.hash);</script>
+    <script src="./auth.js?v=20261116-roster"></script>
+    <script>window.AppAuth.requireAuth();</script>
   </head>
   <body>
     <main class="grading-shell batch-shell homework-shell" aria-labelledby="homework-title">
@@ -42,6 +42,7 @@
             <strong id="hwClassName">加载中…</strong>
             <span id="hwClassMeta">学生名单</span>
           </span>
+          <a class="hw-class-link" href="./class-roster.html">班级名单</a>
           <a class="hw-class-link" href="./class-setup.html">管理名单</a>
         </div>
       </section>
@@ -322,7 +323,7 @@
     </div>
     <canvas id="captureCanvas" hidden></canvas>
 
-    <script src="./shell.js?v=20261109-tenant"></script>
+    <script src="./shell.js?v=20261116-roster"></script>
     <script src="./homework.js?v=20261109-tenant"></script>
   </body>
 </html>

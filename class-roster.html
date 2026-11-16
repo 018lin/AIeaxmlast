@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>班级名单 - AI数智作业平台</title>
+    <link rel="icon" href="./assets/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32.png" />
+    <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png" />
+    <link rel="stylesheet" href="./styles.css?v=20261029-topbar" />
+    <link rel="stylesheet" href="./homework.css?v=20261109-a" />
+    <link rel="stylesheet" href="./shell.css?v=20261029-topbar" />
+    <link rel="stylesheet" href="./theme.css?v=20261115-logo2" />
+    <link rel="stylesheet" href="./roster.css?v=20261116-c" />
+    <script src="./auth.js?v=20261116-roster"></script>
+    <script>window.AppAuth.requireAuth();</script>
+  </head>
+  <body>
+    <main class="grading-shell batch-shell homework-shell roster-shell" aria-labelledby="rosterTitle">
+      <header class="console-topbar">
+        <a class="back-link" href="./teacher.html" aria-label="返回控制台">
+          <span class="back-link-text">返回控制台</span>
+        </a>
+
+        <a class="console-brand" href="./teacher.html" aria-label="返回教师控制台">
+          <span class="logo-box" aria-hidden="true"><img src="./assets/logo-192.png?v=2" alt="" /></span>
+          <span>AI数智作业平台</span>
+        </a>
+
+        <div class="topbar-actions">
+          <div class="topbar-actions-mount" data-topbar-actions></div>
+        </div>
+      </header>
+
+      <section class="grading-header roster-header">
+        <div>
+          <p class="console-kicker">班级名单</p>
+          <h1 id="rosterTitle">加载中…</h1>
+          <p id="rosterMeta">正在读取班级与学生名单。</p>
+        </div>
+        <div class="roster-class-picker">
+          <label for="rosterClassSelect">
+            <span class="roster-picker-label">切换班级</span>
+            <select id="rosterClassSelect" aria-label="切换班级"></select>
+          </label>
+          <a class="roster-manage-link" href="./class-setup.html">管理名单</a>
+        </div>
+      </section>
+
+      <section class="roster-page">
+        <div id="rosterMetrics" class="hw-metrics roster-metrics"></div>
+
+        <div class="roster-toolbar">
+          <label class="roster-search" for="rosterSearch">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="11" cy="11" r="6.4" />
+              <path d="M15.8 15.8 20 20" />
+            </svg>
+            <input id="rosterSearch" type="search" placeholder="搜索姓名或学号" autocomplete="off" />
+          </label>
+          <span id="rosterCount" class="roster-count"></span>
+        </div>
+
+        <div id="rosterGrid" class="roster-grid" aria-live="polite">
+          <p class="profile-loading">正在加载班级名单…</p>
+        </div>
+      </section>
+    </main>
+
+    <script src="./shell.js?v=20261116-roster"></script>
+    <script src="./class-roster.js?v=20261116-b"></script>
+  </body>
+</html>

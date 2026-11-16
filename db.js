@@ -1,6 +1,6 @@
 const fs = require("fs");
 const path = require("path");
-const { randomUUID } = require("crypto");
+const { createHash, randomUUID } = require("crypto");
 const { Pool } = require("pg");
 const sharp = require("sharp");
 const XLSX = require("xlsx");
@@ -2732,12 +2732,12 @@ async function getStudentHistoryAnalysis(studentId) {
       WITH latest AS (
         SELECT DISTINCT ON (gr.exam_id, gr.question_id) gr.*
         FROM grading_results gr
-        WHERE gr.student_id = $1 AND gr.score IS NOT NULL
+        WHERE gr.student_id = $1 AND COALESCE(gr.final_score, gr.score) IS NOT NULL
         ORDER BY gr.exam_id, gr.question_id, gr.created_at DESC
       )
       SELECT
         latest.student_id,
-        latest.score,
+        COALESCE(latest.final_score, latest.score) AS score,
         latest.max_score,
         latest.question_id,
         q.question_no,
@@ -2848,14 +2848,14 @@ async function getClassHistoryAnalysis(classId) {
         FROM grading_results gr
         JOIN exams e ON e.id = gr.exam_id
         LEFT JOIN students s ON s.id = gr.student_id
-        WHERE COALESCE(e.class_id, s.class_id) = $1 AND gr.score IS NOT NULL
+        WHERE COALESCE(e.class_id, s.class_id) = $1 AND COALESCE(gr.final_score, gr.score) IS NOT NULL
         ORDER BY gr.student_id, gr.exam_id, gr.question_id, gr.created_at DESC
       )
       SELECT
         latest.student_id,
         s.name AS student_name,
         s.student_no,
-        latest.score,
+        COALESCE(latest.final_score, latest.score) AS score,
         latest.max_score,
         latest.question_id,
         q.question_no,
@@ -3011,6 +3011,512 @@ async function getClassHistoryAnalysis(classId) {
     questionTypes,
     students,
   };
+}
+
+function cleanStudentAiText(value, maxLength) {
+  return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
+}
+
+function cleanStudentAiList(value, maxItems, maxLength) {
+  return Array.isArray(value)
+    ? value.map((item) => cleanStudentAiText(item, maxLength)).filter(Boolean).slice(0, maxItems)
+    : [];
+}
+
+function normalizeStudentAiSummary(value) {
+  const source = value && typeof value === "object" ? value : {};
+  const weakKnowledgePoints = Array.isArray(source.weakKnowledgePoints)
+    ? source.weakKnowledgePoints
+        .map((item) => ({
+          knowledgePoint: cleanStudentAiText(item?.knowledgePoint, 40),
+          reason: cleanStudentAiText(item?.reason, 160),
+          suggestion: cleanStudentAiText(item?.suggestion, 160),
+        }))
+        .filter((item) => item.knowledgePoint)
+        .slice(0, 5)
+    : [];
+
+  return {
+    summary: cleanStudentAiText(source.summary, 500),
+    strengths: cleanStudentAiList(source.strengths, 4, 80),
+    weakKnowledgePoints,
+    patterns: cleanStudentAiList(source.patterns, 4, 160),
+    plan: cleanStudentAiList(source.plan, 5, 160),
+    encouragement: cleanStudentAiText(source.encouragement, 80),
+  };
+}
+
+function examDateOnly(value) {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const pad = (part) => String(part).padStart(2, "0");
+    return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
+  }
+
+  const text = String(value || "");
+  const match = text.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : text;
+}
+
+function studentResultSignature(rows) {
+  return createHash("sha1")
+    .update(
+      rows
+        .map((row) =>
+          [
+            row.exam_id,
+            row.question_id,
+            row.effective_score,
+            row.max_score,
+            row.created_at instanceof Date ? row.created_at.toISOString() : String(row.created_at || ""),
+          ].join(":")
+        )
+        .join("|")
+    )
+    .digest("hex");
+}
+
+async function listClassRoster(classId, account) {
+  const classItem = await getClassRecord(classId, account);
+  const students = await listStudents(classId, account);
+
+  if (!students.length) {
+    return {
+      class: { ...classItem, studentCount: 0, activeStudentCount: 0 },
+      classAverageRate: 0,
+      students: [],
+    };
+  }
+
+  const result = await getPool().query(
+    `
+      WITH latest AS (
+        SELECT DISTINCT ON (gr.student_id, gr.exam_id, gr.question_id)
+          gr.student_id,
+          gr.exam_id,
+          gr.question_id,
+          COALESCE(gr.final_score, gr.score) AS score,
+          gr.max_score
+        FROM grading_results gr
+        JOIN exams e ON e.id = gr.exam_id
+        JOIN students s ON s.id = gr.student_id
+        WHERE COALESCE(e.class_id, s.class_id) = $1 AND e.teacher_account = $2
+          AND COALESCE(gr.final_score, gr.score) IS NOT NULL
+        ORDER BY gr.student_id, gr.exam_id, gr.question_id, gr.created_at DESC
+      ),
+      per_exam AS (
+        SELECT student_id, exam_id, SUM(score) AS achieved, SUM(max_score) AS max_score
+        FROM latest
+        GROUP BY student_id, exam_id
+      ),
+      per_student AS (
+        SELECT student_id, COUNT(*) AS exam_count, SUM(achieved) AS achieved, SUM(max_score) AS max_score
+        FROM per_exam
+        GROUP BY student_id
+      )
+      SELECT
+        ps.student_id,
+        ps.exam_count,
+        ps.achieved,
+        ps.max_score,
+        le.exam_name,
+        to_char(le.exam_date, 'YYYY-MM-DD') AS exam_date,
+        le.achieved AS latest_achieved,
+        le.max_score AS latest_max
+      FROM per_student ps
+      LEFT JOIN LATERAL (
+        SELECT e.name AS exam_name, e.exam_date, pe.achieved, pe.max_score
+        FROM per_exam pe
+        JOIN exams e ON e.id = pe.exam_id
+        WHERE pe.student_id = ps.student_id
+        ORDER BY e.exam_date DESC NULLS LAST, e.created_at DESC
+        LIMIT 1
+      ) le ON true
+    `,
+    [classId, String(account || "").trim()]
+  );
+
+  const statsMap = new Map(result.rows.map((row) => [row.student_id, row]));
+  let totalAchieved = 0;
+  let totalMax = 0;
+  let activeStudentCount = 0;
+
+  const studentList = students.map((student) => {
+    const stats = statsMap.get(student.id);
+    const achieved = Number(stats?.achieved || 0);
+    const max = Number(stats?.max_score || 0);
+    const latestAchieved = Number(stats?.latest_achieved || 0);
+    const latestMax = Number(stats?.latest_max || 0);
+    const rate = max > 0 ? achieved / max : 0;
+    const latestRate = latestMax > 0 ? latestAchieved / latestMax : 0;
+
+    if (stats) {
+      activeStudentCount += 1;
+      totalAchieved += achieved;
+      totalMax += max;
+    }
+
+    return {
+      id: student.id,
+      classId: student.classId,
+      name: student.name,
+      studentNo: student.studentNo,
+      examCount: Number(stats?.exam_count || 0),
+      achieved: Math.round(achieved * 100) / 100,
+      max: Math.round(max * 100) / 100,
+      rate: roundRate(rate),
+      lastExamName: stats?.exam_name || "",
+      lastExamDate: stats?.exam_date || "",
+      lastRate: roundRate(latestRate),
+    };
+  });
+
+  return {
+    class: { ...classItem, studentCount: studentList.length, activeStudentCount },
+    classAverageRate: roundRate(totalMax > 0 ? totalAchieved / totalMax : 0),
+    students: studentList,
+  };
+}
+
+async function buildStudentProfile(studentId, account) {
+  const studentResult = await getPool().query(
+    `
+      SELECT
+        s.id,
+        s.class_id,
+        s.name,
+        s.student_no,
+        c.name AS class_name,
+        c.grade AS class_grade,
+        c.teacher_account AS class_teacher_account
+      FROM students s
+      LEFT JOIN classes c ON c.id = s.class_id
+      WHERE s.id = $1 AND s.teacher_account = $2
+    `,
+    [studentId, String(account || "").trim()]
+  );
+
+  if (!studentResult.rowCount) {
+    throw forbiddenError("学生不存在或无权访问。");
+  }
+
+  const studentRow = studentResult.rows[0];
+  const result = await getPool().query(
+    `
+      WITH latest AS (
+        SELECT DISTINCT ON (gr.exam_id, gr.question_id)
+          gr.exam_id,
+          gr.question_id,
+          gr.max_score,
+          COALESCE(gr.final_score, gr.score) AS effective_score,
+          gr.score AS ai_score,
+          gr.final_score,
+          gr.level,
+          gr.analysis,
+          gr.deductions,
+          gr.suggestions,
+          gr.reviewed,
+          gr.needs_review,
+          gr.teacher_comment,
+          gr.created_at
+        FROM grading_results gr
+        WHERE gr.student_id = $1
+        ORDER BY gr.exam_id, gr.question_id, gr.created_at DESC
+      )
+      SELECT
+        latest.*,
+        e.name AS exam_name,
+        e.subject,
+        e.exam_date,
+        e.created_at AS exam_created_at,
+        q.question_no,
+        q.title AS question_title,
+        q.question_type,
+        q.knowledge_points
+      FROM latest
+      JOIN exams e ON e.id = latest.exam_id
+      JOIN exam_questions q ON q.id = latest.question_id
+      WHERE latest.effective_score IS NOT NULL
+      ORDER BY e.exam_date NULLS LAST, e.created_at ASC, q.created_at ASC, q.question_no ASC
+    `,
+    [studentId]
+  );
+
+  const rows = result.rows;
+  const examMap = new Map();
+
+  rows.forEach((row) => {
+    const exam = examMap.get(row.exam_id) || {
+      id: row.exam_id,
+      name: row.exam_name,
+      subject: row.subject || "",
+      examDate: examDateOnly(row.exam_date),
+      createdAt: row.exam_created_at,
+      achieved: 0,
+      max: 0,
+      questionCount: 0,
+      reviewCount: 0,
+      questions: [],
+    };
+    const score = Number(row.effective_score || 0);
+    const maxScore = Number(row.max_score || 0);
+
+    exam.achieved += score;
+    exam.max += maxScore;
+    exam.questionCount += 1;
+    exam.reviewCount += row.needs_review ? 1 : 0;
+    exam.questions.push({
+      questionId: row.question_id,
+      questionNo: row.question_no,
+      questionTitle: row.question_title || "",
+      questionType: row.question_type || "",
+      knowledgePoints: asJsonArray(row.knowledge_points),
+      score,
+      maxScore,
+      rate: roundRate(maxScore > 0 ? score / maxScore : 0),
+      aiScore: row.ai_score === null ? null : Number(row.ai_score),
+      finalScore: row.final_score === null ? null : Number(row.final_score),
+      level: row.level || "",
+      analysis: row.analysis || "",
+      deductions: asJsonArray(row.deductions),
+      suggestions: asJsonArray(row.suggestions),
+      needsReview: Boolean(row.needs_review),
+      reviewed: Boolean(row.reviewed),
+      teacherComment: row.teacher_comment || "",
+    });
+    examMap.set(row.exam_id, exam);
+  });
+
+  const classId = studentRow.class_id;
+  const classOwned = Boolean(classId && studentRow.class_teacher_account === String(account || "").trim());
+  const classComparison = classOwned ? await getClassHistoryAnalysis(classId) : null;
+  const classExamRateMap = new Map();
+
+  if (classOwned) {
+    const classRateResult = await getPool().query(
+      `
+        WITH latest AS (
+          SELECT DISTINCT ON (gr.student_id, gr.exam_id, gr.question_id)
+            gr.student_id,
+            gr.exam_id,
+            gr.question_id,
+            COALESCE(gr.final_score, gr.score) AS score,
+            gr.max_score
+          FROM grading_results gr
+          JOIN exams e ON e.id = gr.exam_id
+          JOIN students s ON s.id = gr.student_id
+          WHERE COALESCE(e.class_id, s.class_id) = $1 AND e.teacher_account = $2
+            AND COALESCE(gr.final_score, gr.score) IS NOT NULL
+          ORDER BY gr.student_id, gr.exam_id, gr.question_id, gr.created_at DESC
+        ),
+        per_student AS (
+          SELECT student_id, exam_id, SUM(score) AS achieved, SUM(max_score) AS max_score
+          FROM latest
+          GROUP BY student_id, exam_id
+        )
+        SELECT exam_id, AVG(CASE WHEN max_score > 0 THEN achieved / max_score END) AS rate,
+          COUNT(*) AS student_count
+        FROM per_student
+        GROUP BY exam_id
+      `,
+      [classId, String(account || "").trim()]
+    );
+    classRateResult.rows.forEach((row) => {
+      classExamRateMap.set(row.exam_id, {
+        rate: roundRate(Number(row.rate || 0)),
+        studentCount: Number(row.student_count || 0),
+      });
+    });
+  }
+
+  const exams = Array.from(examMap.values())
+    .map((exam) => {
+      const classRate = classExamRateMap.get(exam.id);
+      return {
+        ...exam,
+        achieved: Math.round(exam.achieved * 100) / 100,
+        max: Math.round(exam.max * 100) / 100,
+        rate: roundRate(exam.max > 0 ? exam.achieved / exam.max : 0),
+        classRate: classRate ? classRate.rate : null,
+        classStudentCount: classRate ? classRate.studentCount : 0,
+      };
+    })
+    .sort((left, right) => {
+      const leftTime = left.examDate ? new Date(left.examDate).getTime() : 0;
+      const rightTime = right.examDate ? new Date(right.examDate).getTime() : 0;
+      if (leftTime !== rightTime) {
+        return rightTime - leftTime;
+      }
+      return new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime();
+    });
+
+  const tagRows = rows.map((row) => ({
+    ...row,
+    score: Number(row.effective_score || 0),
+    max_score: Number(row.max_score || 0),
+  }));
+  const classKnowledgeByName = new Map(
+    (classComparison?.knowledgePoints || []).map((item) => [item.name, item])
+  );
+  const knowledgePoints = buildTagStats(tagRows, (row) => asJsonArray(row.knowledge_points)).map((item) => {
+    const classItem = classKnowledgeByName.get(item.name);
+    return {
+      ...item,
+      classRate: classItem ? classItem.rate : null,
+      classLabel: classItem ? classItem.label : "",
+      classStudentCount: classItem ? classItem.studentCount : 0,
+    };
+  });
+  const questionTypes = buildTagStats(tagRows, (row) => [row.question_type || "未标注题型"]);
+  const buckets = { mastered: [], developing: [], weak: [] };
+  const typeBuckets = { mastered: [], developing: [], weak: [] };
+
+  knowledgePoints.forEach((item) => buckets[item.classification].push(item));
+  questionTypes.forEach((item) => typeBuckets[item.classification].push(item));
+
+  const weakQuestions = exams
+    .flatMap((exam) =>
+      exam.questions
+        .filter((question) => question.rate < MASTERY_DEVELOPING)
+        .map((question) => ({
+          examId: exam.id,
+          examName: exam.name,
+          questionNo: question.questionNo,
+          questionType: question.questionType,
+          knowledgePoints: question.knowledgePoints,
+          score: question.score,
+          maxScore: question.maxScore,
+          rate: question.rate,
+        }))
+    )
+    .sort((left, right) => left.rate - right.rate);
+
+  const totalAchieved = rows.reduce((sum, row) => sum + Number(row.effective_score || 0), 0);
+  const totalMax = rows.reduce((sum, row) => sum + Number(row.max_score || 0), 0);
+  const signature = studentResultSignature(rows);
+  const profile = {
+    student: {
+      id: studentRow.id,
+      classId,
+      className: studentRow.class_name || "",
+      classGrade: studentRow.class_grade || "",
+      name: studentRow.name,
+      studentNo: studentRow.student_no,
+    },
+    overview: {
+      examCount: examMap.size,
+      questionCount: rows.length,
+      achieved: Math.round(totalAchieved * 100) / 100,
+      max: Math.round(totalMax * 100) / 100,
+      rate: roundRate(totalMax > 0 ? totalAchieved / totalMax : 0),
+      thresholds: { mastered: MASTERY_MASTERED, developing: MASTERY_DEVELOPING },
+    },
+    comparison: {
+      classRate: classComparison ? classComparison.overview.rate : null,
+      classStudentCount: classComparison ? classComparison.overview.studentCount : 0,
+      classExamCount: classComparison ? classComparison.overview.examCount : 0,
+    },
+    knowledgePoints,
+    questionTypes,
+    buckets,
+    typeBuckets,
+    exams,
+    weakQuestions,
+  };
+
+  return { profile, signature };
+}
+
+async function getStudentProfile(studentId, account) {
+  const { profile, signature } = await buildStudentProfile(studentId, account);
+  const aiResult = await getPool().query(
+    "SELECT summary, model, signature, created_at FROM student_analyses WHERE student_id = $1",
+    [studentId]
+  );
+
+  if (aiResult.rowCount) {
+    const row = aiResult.rows[0];
+    profile.ai = {
+      analysis: row.summary || {},
+      model: row.model || "",
+      createdAt: row.created_at,
+      upToDate: row.signature === signature,
+    };
+  } else {
+    profile.ai = null;
+  }
+
+  return profile;
+}
+
+async function getStudentAiPayload(studentId, account) {
+  const { profile, signature } = await buildStudentProfile(studentId, account);
+
+  return {
+    signature,
+    payload: {
+      studentName: profile.student.name,
+      className: profile.student.className,
+      classGrade: profile.student.classGrade,
+      overview: profile.overview,
+      classComparison: profile.comparison,
+      knowledgePoints: profile.knowledgePoints,
+      questionTypes: profile.questionTypes,
+      exams: profile.exams.slice(0, 12).map((exam) => ({
+        name: exam.name,
+        subject: exam.subject,
+        examDate: exam.examDate,
+        achieved: exam.achieved,
+        max: exam.max,
+        rate: exam.rate,
+        classRate: exam.classRate,
+        questions: exam.questions.map((question) => ({
+          questionNo: question.questionNo,
+          questionType: question.questionType,
+          knowledgePoints: question.knowledgePoints,
+          score: question.score,
+          maxScore: question.maxScore,
+          level: question.level,
+          analysis: question.analysis,
+          deductions: question.deductions,
+        })),
+      })),
+    },
+  };
+}
+
+async function getCachedStudentAiAnalysis(studentId, signature) {
+  const result = await getPool().query(
+    "SELECT summary, model, signature, created_at FROM student_analyses WHERE student_id = $1",
+    [studentId]
+  );
+
+  if (!result.rowCount || result.rows[0].signature !== signature) {
+    return null;
+  }
+
+  return {
+    analysis: result.rows[0].summary || {},
+    model: result.rows[0].model || "",
+    createdAt: result.rows[0].created_at,
+    upToDate: true,
+    cached: true,
+  };
+}
+
+async function saveStudentAiAnalysis(studentId, summary, model, signature) {
+  const result = await getPool().query(
+    `
+      INSERT INTO student_analyses (student_id, summary, model, signature, created_at)
+      VALUES ($1, $2::jsonb, $3, $4, now())
+      ON CONFLICT (student_id)
+      DO UPDATE SET summary = EXCLUDED.summary, model = EXCLUDED.model,
+        signature = EXCLUDED.signature, created_at = now()
+      RETURNING created_at
+    `,
+    [studentId, JSON.stringify(normalizeStudentAiSummary(summary)), model || "", signature || ""]
+  );
+
+  return { createdAt: result.rows[0].created_at };
 }
 
 async function processScanBatch(batchId) {
@@ -4084,21 +4590,25 @@ module.exports = {
   getBatchAnalysis,
   getBatchAnalysisAiPayload,
   getBatchResults,
+  getCachedStudentAiAnalysis,
   getClassHistoryAnalysis,
   getExamKnowledgePoints,
   getGradingJobPayload,
   getOrCreateExamBatch,
+  getStudentAiPayload,
   getStudentGradingProgress,
   getStudentPageImage,
   getStudentHistoryAnalysis,
+  getStudentProfile,
   getStudentSubmission,
   importStudents,
   initDatabase,
+  listAiGradingHistory,
+  listClassRoster,
   listClasses,
   listExamProgress,
   listExamQuestions,
   listExams,
-  listAiGradingHistory,
   listPairs,
   listPaperTemplates,
   listScanBatches,
@@ -4110,6 +4620,7 @@ module.exports = {
   processStudentSubmission,
   replaceStudentSubmission,
   saveBatchAnalysis,
+  saveStudentAiAnalysis,
   saveWholePaperResults,
   saveTemplateRegion,
 };

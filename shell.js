@@ -51,6 +51,7 @@
           <small data-class-count></small>
         </div>
         <div class="class-menu-list" data-class-options></div>
+        <a class="class-menu-add" data-class-roster href="./class-roster.html">查看班级名单</a>
         <a class="class-menu-add" href="./class-setup.html">
           <span aria-hidden="true">+</span>
           增加班级
@@ -74,6 +75,7 @@
   const classMenu = mount.querySelector("[data-class-menu]");
   const classCount = mount.querySelector("[data-class-count]");
   const classOptions = mount.querySelector("[data-class-options]");
+  const classRosterLink = mount.querySelector("[data-class-roster]");
   const avatarToggle = mount.querySelector("[data-avatar-toggle]");
   const avatarMenu = mount.querySelector("[data-avatar-menu]");
   const avatarInput = mount.querySelector("[data-avatar-input]");
@@ -143,6 +145,12 @@
     const current = getClassById(state.classId);
     classNameLabel.textContent = classDisplayName(current);
     classToggle.title = current ? `当前默认班级：${classDisplayName(current)}` : "设置默认班级";
+
+    if (classRosterLink) {
+      classRosterLink.href = state.classId
+        ? `./class-roster.html?classId=${encodeURIComponent(state.classId)}`
+        : "./class-roster.html";
+    }
 
     classCount.textContent = state.classes.length ? `${state.classes.length} 个班级` : "";
 

@@ -247,6 +247,16 @@ CREATE TABLE IF NOT EXISTS assignment_analyses (
 CREATE INDEX IF NOT EXISTS assignment_analyses_batch_idx
   ON assignment_analyses (batch_id, created_at DESC);
 
+-- 单个学生的总体 AI 诊断。signature 是生成时的批改结果指纹，
+-- 有新批改后前端会提示重新生成，避免展示过期结论。
+CREATE TABLE IF NOT EXISTS student_analyses (
+  student_id uuid PRIMARY KEY REFERENCES students(id) ON DELETE CASCADE,
+  summary jsonb NOT NULL DEFAULT '{}'::jsonb,
+  model text NOT NULL DEFAULT '',
+  signature text NOT NULL DEFAULT '',
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
 -- 教师数据归属：历史数据默认归属初始账号 018
 ALTER TABLE classes ADD COLUMN IF NOT EXISTS teacher_account text NOT NULL DEFAULT '018';
 ALTER TABLE students ADD COLUMN IF NOT EXISTS teacher_account text NOT NULL DEFAULT '018';

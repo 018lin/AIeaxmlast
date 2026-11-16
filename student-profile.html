@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>学生学情档案 - AI数智作业平台</title>
+    <link rel="icon" href="./assets/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="32x32" href="./assets/favicon-32.png" />
+    <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png" />
+    <link rel="stylesheet" href="./styles.css?v=20261029-topbar" />
+    <link rel="stylesheet" href="./homework.css?v=20261109-a" />
+    <link rel="stylesheet" href="./shell.css?v=20261029-topbar" />
+    <link rel="stylesheet" href="./theme.css?v=20261115-logo2" />
+    <link rel="stylesheet" href="./roster.css?v=20261116-c" />
+    <script src="./auth.js?v=20261116-roster"></script>
+    <script>window.AppAuth.requireAuth();</script>
+  </head>
+  <body>
+    <main class="grading-shell batch-shell homework-shell profile-shell" aria-labelledby="profileName">
+      <header class="console-topbar">
+        <a class="back-link" id="profileBack" href="./class-roster.html" aria-label="返回班级名单">
+          <span class="back-link-text">返回班级名单</span>
+        </a>
+
+        <a class="console-brand" href="./teacher.html" aria-label="返回教师控制台">
+          <span class="logo-box" aria-hidden="true"><img src="./assets/logo-192.png?v=2" alt="" /></span>
+          <span>AI数智作业平台</span>
+        </a>
+
+        <div class="topbar-actions">
+          <div class="topbar-actions-mount" data-topbar-actions></div>
+        </div>
+      </header>
+
+      <section class="grading-header profile-header">
+        <div class="profile-identity">
+          <span class="profile-avatar" id="profileAvatar" aria-hidden="true">学</span>
+          <div>
+            <p class="console-kicker">学生学情档案</p>
+            <h1 id="profileName">加载中…</h1>
+            <p id="profileMeta">正在读取学生与历次批改记录。</p>
+          </div>
+        </div>
+        <div class="profile-header-score" id="profileScore" hidden>
+          <span>总体得分率</span>
+          <strong id="profileRate">—</strong>
+          <em id="profileRateMeta"></em>
+        </div>
+      </section>
+
+      <section class="profile-page">
+        <div id="profileMetrics" class="hw-metrics"></div>
+        <div id="profileContent">
+          <p class="profile-loading">正在加载学生档案…</p>
+        </div>
+      </section>
+    </main>
+
+    <script src="./shell.js?v=20261116-roster"></script>
+    <script src="./student-profile.js?v=20261116-b"></script>
+  </body>
+</html>
