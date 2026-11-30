@@ -4,6 +4,7 @@ const path = require("path");
 const { URL } = require("url");
 const db = require("./db");
 const { authenticate, getRequestAccount } = require("./lib/auth");
+const { clientIp, guardAiRequest, sendTooManyRequests } = require("./lib/rate-limit");
 const { gradeImages } = require("./lib/ai-grader");
 const { handleMvpRequest } = require("./lib/mvp-handler");
 const { createWholePaperWorker } = require("./lib/whole-paper-worker");
@@ -15,6 +16,36 @@ loadEnvFile(path.join(ROOT_DIR, ".env"));
 
 const PORT = Number(process.env.PORT || 8080);
 const MAX_BODY_BYTES = 25 * 1024 * 1024;
+
+// 令牌存在 localStorage 里，一旦出现 XSS 就等于账号被接管，因此脚本只允许同源加载，
+// 页面内不留任何内联 <script>。
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "base-uri 'none'",
+  "object-src 'none'",
+  "frame-ancestors 'none'",
+  "form-action 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self'",
+  "connect-src 'self'",
+].join("; ");
+
+const SECURITY_HEADERS = {
+  "Content-Security-Policy": CONTENT_SECURITY_POLICY,
+  "X-Content-Type-Options": "nosniff",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+};
+
+function applySecurityHeaders(response) {
+  Object.entries(SECURITY_HEADERS).forEach(([key, value]) => response.setHeader(key, value));
+}
+
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -127,7 +158,12 @@ async function handleAuth(request, response) {
     return;
   }
 
-  const result = authenticate(payload);
+  const result = authenticate(payload, { ip: clientIp(request) });
+
+  if (result.retryAfter) {
+    response.setHeader("Retry-After", String(result.retryAfter));
+  }
+
   sendJson(response, result.statusCode, result.payload);
 }
 
@@ -157,6 +193,13 @@ async function handleAiGrade(request, response) {
 
   const maxScore = Number(payload.maxScore);
   const rubric = String(payload.rubric || "").trim();
+  const guard = await guardAiRequest({ db, account, request });
+
+  if (!guard.ok) {
+    sendTooManyRequests(response, guard);
+    return;
+  }
+
   try {
     const grade = await gradeImages({
       questionImage: payload.questionImage,
@@ -199,6 +242,8 @@ async function handleAiGrade(request, response) {
     sendJson(response, error.statusCode || 500, {
       message: error.message || "AI 阅卷服务暂时不可用。",
     });
+  } finally {
+    guard.release();
   }
 }
 
@@ -215,99 +260,6 @@ function ensureLocalDatabase() {
     });
   }
   return databaseInitialization;
-}
-
-async function handleCreateUpload(request, response) {
-  let payload;
-
-  try {
-    payload = await readJsonPayload(request);
-  } catch (error) {
-    sendJson(response, 400, { message: error.message || "请求数据格式不正确。" });
-    return;
-  }
-
-  if (!payload.kind || !payload.image) {
-    sendJson(response, 400, { message: "请提供图片类型和图片内容。" });
-    return;
-  }
-
-  try {
-    const upload = await db.createUpload({
-      kind: payload.kind,
-      name: payload.name,
-      image: payload.image,
-    });
-    sendJson(response, 201, { upload });
-  } catch (error) {
-    if (error.message && error.message.includes("图片")) {
-      sendJson(response, 400, { message: error.message });
-      return;
-    }
-
-    sendServiceError(response, error);
-  }
-}
-
-async function handleListUploads(request, response) {
-  const requestUrl = new URL(request.url, `http://${request.headers.host || "localhost"}`);
-  const kind = requestUrl.searchParams.get("kind") || "";
-
-  try {
-    const uploads = await db.listUploads(kind);
-    sendJson(response, 200, { uploads });
-  } catch (error) {
-    sendServiceError(response, error);
-  }
-}
-
-async function handleDeleteUploads(request, response) {
-  const requestUrl = new URL(request.url, `http://${request.headers.host || "localhost"}`);
-  const kind = requestUrl.searchParams.get("kind") || "";
-
-  try {
-    await db.deleteUploads(kind);
-    sendJson(response, 200, { ok: true });
-  } catch (error) {
-    sendServiceError(response, error);
-  }
-}
-
-async function handleCreatePair(request, response) {
-  let payload;
-
-  try {
-    payload = await readJsonPayload(request);
-  } catch (error) {
-    sendJson(response, 400, { message: error.message || "请求数据格式不正确。" });
-    return;
-  }
-
-  if (!payload.paperCrop || !payload.answerCrop) {
-    sendJson(response, 400, { message: "请提供题目区域和答案区域裁剪图片。" });
-    return;
-  }
-
-  try {
-    const pair = await db.createPair(payload);
-    sendJson(response, 201, { pair });
-  } catch (error) {
-    if (error.message && error.message.includes("图片")) {
-      sendJson(response, 400, { message: error.message });
-      return;
-    }
-
-    sendServiceError(response, error);
-  }
-}
-
-async function handleListPairs(request, response) {
-  try {
-    const pairs = await db.listPairs();
-    sendJson(response, 200, { pairs });
-  } catch (error) {
-    sendServiceError(response, error);
-  }
 }
 
 async function handleListAiGradeHistory(request, response) {
@@ -377,27 +329,33 @@ function serveStatic(request, response) {
 }
 
 const server = http.createServer((request, response) => {
-  if (request.method === "POST" && request.url?.startsWith("/api/auth")) {
+  applySecurityHeaders(response);
+
+  // 路由按精确路径匹配：startsWith 会让 /api/ai-grade-anything 这类路径
+  // 意外命中 /api/ai-grade 的处理逻辑。
+  const pathname = String(request.url || "").split("?")[0].replace(/\/+$/, "") || "/";
+
+  if (request.method === "POST" && pathname === "/api/auth") {
     handleAuth(request, response);
     return;
   }
 
-  if (request.method === "POST" && request.url?.startsWith("/api/ai-grade")) {
+  if (request.method === "POST" && pathname === "/api/ai-grade") {
     handleAiGrade(request, response);
     return;
   }
 
-  if (request.method === "GET" && request.url?.startsWith("/api/ai-grade-history")) {
+  if (request.method === "GET" && pathname === "/api/ai-grade-history") {
     handleListAiGradeHistory(request, response);
     return;
   }
 
-  if (request.method === "DELETE" && request.url?.startsWith("/api/ai-grade-history")) {
+  if (request.method === "DELETE" && pathname === "/api/ai-grade-history") {
     handleDeleteAiGradeHistory(request, response);
     return;
   }
 
-  if (request.url?.startsWith("/api/mvp")) {
+  if (pathname === "/api/mvp") {
     handleMvpRequest({
       db,
       ensureDatabase: ensureLocalDatabase,
@@ -409,28 +367,8 @@ const server = http.createServer((request, response) => {
     return;
   }
 
-  if (request.method === "GET" && request.url?.startsWith("/api/uploads")) {
-    handleListUploads(request, response);
-    return;
-  }
-
-  if (request.method === "POST" && request.url?.startsWith("/api/uploads")) {
-    handleCreateUpload(request, response);
-    return;
-  }
-
-  if (request.method === "DELETE" && request.url?.startsWith("/api/uploads")) {
-    handleDeleteUploads(request, response);
-    return;
-  }
-
-  if (request.method === "GET" && request.url?.startsWith("/api/pairs")) {
-    handleListPairs(request, response);
-    return;
-  }
-
-  if (request.method === "POST" && request.url?.startsWith("/api/pairs")) {
-    handleCreatePair(request, response);
+  if (pathname.startsWith("/api/")) {
+    sendJson(response, 404, { message: "接口不存在。" });
     return;
   }
 

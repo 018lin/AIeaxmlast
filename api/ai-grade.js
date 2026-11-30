@@ -1,6 +1,7 @@
 const { db, ensureDatabase, readJsonBody, sendJson } = require("../lib/api-shared");
 const { gradeImages } = require("../lib/ai-grader");
 const { getRequestAccount } = require("../lib/auth");
+const { guardAiRequest, sendTooManyRequests } = require("../lib/rate-limit");
 
 function validateGradeRequest(payload) {
   const maxScore = Number(payload.maxScore);
@@ -51,6 +52,12 @@ module.exports = async function handler(request, response) {
 
   const maxScore = Number(payload.maxScore);
   const rubric = String(payload.rubric || "").trim();
+  const guard = await guardAiRequest({ db, account, request });
+
+  if (!guard.ok) {
+    sendTooManyRequests(response, guard);
+    return;
+  }
 
   try {
     const grade = await gradeImages({
@@ -95,5 +102,7 @@ module.exports = async function handler(request, response) {
     sendJson(response, error.statusCode || 500, {
       message: error.message || "AI 阅卷服务暂时不可用。",
     });
+  } finally {
+    guard.release();
   }
 };

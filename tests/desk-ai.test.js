@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const { gradeWholePaper, recognizeAnswerQuestions, sanitizePaperBoxes, validateWholePaperResult, validateDeskQuestions, diffPasses } = require("../lib/ai-grader");
 
 const expected = (count) => Array.from({ length: count }, (_, i) => ({ questionNo: String(i + 1), title: "Test", maxScore: 5 }));
+const userContent = (body) => body.messages.find((message) => message.role === "user").content;
 const resultFor = (questions) => ({ questions: questions.map((q) => ({ question_no: q.questionNo, max_score: q.maxScore, score: 3, confidence: 0.9, analysis: "Feedback" })) });
 
 function mockProvider(t, respond) {
@@ -45,7 +46,7 @@ test("answer recognition uses one teacher-only request and validates explicit sc
   assert.equal(calls.length, 1);
   assert.equal(calls[0].max_tokens, 16384);
   assert.deepEqual(calls[0].response_format, { type: "json_object" });
-  assert.deepEqual(calls[0].messages[0].content.filter((c) => c.type === "image_url").map((c) => c.image_url.url), ["teacher-test-image"]);
+  assert.deepEqual(userContent(calls[0]).filter((c) => c.type === "image_url").map((c) => c.image_url.url), ["teacher-test-image"]);
 });
 
 test("answer recognition splits examples into sub-questions and drops duplicate parents", async (t) => {
@@ -75,12 +76,12 @@ for (const count of [1, 15, 16, 20]) {
     const all = expected(count);
     const size = count <= 15 ? count : 5;
     const calls = mockProvider(t, (body, index) => {
-      const text = body.messages[0].content[0].text;
+      const text = userContent(body)[0].text;
       const group = JSON.parse(text.split("\n")[2]);
       assert.deepEqual(group, all.slice((index - 1) * size, index * size));
       assert.equal(body.max_tokens, 16384);
       assert.deepEqual(body.response_format, { type: "json_object" });
-      assert.deepEqual(body.messages[0].content.slice(1).map((c) => c.image_url.url), ["teacher", "student"]);
+      assert.deepEqual(userContent(body).slice(1).map((c) => c.image_url.url), ["teacher", "student"]);
       return resultFor(group);
     });
     const graded = await gradeWholePaper({ teacherAnswerImage: "teacher", studentImage: "student", expectedQuestions: all });
@@ -114,7 +115,7 @@ test("a chunk with no usable questions becomes review rows instead of failing th
   const all = expected(16);
   const calls = mockProvider(t, (body, index) => {
     if (index === 2) return { questions: [] };
-    return resultFor(JSON.parse(body.messages[0].content[0].text.split("\n")[2]));
+    return resultFor(JSON.parse(userContent(body)[0].text.split("\n")[2]));
   });
   const graded = await gradeWholePaper({ teacherAnswerImage: "teacher", studentImage: "student", expectedQuestions: all });
   assert.equal(calls.length, 4);
@@ -167,7 +168,7 @@ test("one failed chunk keeps the other chunks and marks only its questions for r
   const all = expected(16);
   const calls = mockProvider(t, (body, index) => {
     if (index === 2) throw new Error("network down");
-    return resultFor(JSON.parse(body.messages[0].content[0].text.split("\n")[2]));
+    return resultFor(JSON.parse(userContent(body)[0].text.split("\n")[2]));
   });
   const graded = await gradeWholePaper({ teacherAnswerImage: "teacher", studentImage: "student", expectedQuestions: all });
   assert.equal(calls.length, 4);
@@ -181,7 +182,7 @@ test("a failed chunk with a 5xx status degrades instead of failing the whole pag
   const all = expected(16);
   mockProvider(t, (body, index) => index === 2
     ? { fail: { status: 500, message: "upstream overloaded" } }
-    : resultFor(JSON.parse(body.messages[0].content[0].text.split("\n")[2])));
+    : resultFor(JSON.parse(userContent(body)[0].text.split("\n")[2])));
   const graded = await gradeWholePaper({ teacherAnswerImage: "teacher", studentImage: "student", expectedQuestions: all });
   assert.equal(graded.result.questions.length, 16);
   assert.equal(graded.result.questions.filter((q) => q.needs_review).length, 5);
@@ -191,7 +192,7 @@ test("a reasoning-only chunk is reported clearly and does not sink the page", as
   const all = expected(16);
   mockProvider(t, (body, index) => {
     if (index === 2) return { reasoningOnly: true };
-    return resultFor(JSON.parse(body.messages[0].content[0].text.split("\n")[2]));
+    return resultFor(JSON.parse(userContent(body)[0].text.split("\n")[2]));
   });
   const graded = await gradeWholePaper({ teacherAnswerImage: "teacher", studentImage: "student", expectedQuestions: all });
   assert.equal(graded.result.questions.length, 16);
@@ -309,7 +310,7 @@ test("single-column pages use a dedicated student-only localization pass", async
   const all = expected(2);
   const image = `data:image/png;base64,${Buffer.from("synthetic").toString("base64")}`;
   const calls = mockProvider(t, (body) => {
-    const text = body.messages[0].content[0].text;
+    const text = userContent(body)[0].text;
     if (text.includes("请定位下列题目的印刷题号")) {
       return { boxes: [
         { question_no: "1", bbox: [0.1, 0.6, 0.8, 0.1] },
@@ -335,7 +336,7 @@ test("uniformly shifted boxes are anchored to the last ink row", async (t) => {
   </svg>`)).png().toBuffer();
   const all = expected(2);
   mockProvider(t, (body) => {
-    const text = body.messages[0].content[0].text;
+    const text = userContent(body)[0].text;
     if (text.includes("请定位下列题目的印刷题号")) {
       return { boxes: [
         { question_no: "1", bbox: [0.1, 0.1, 0.8, 0.1] },
@@ -426,7 +427,7 @@ test("diffPasses escalates unscored and missing passes but not low confidence", 
 
 test("fine mode arbitrates only the questions the two passes disagree on", async (t) => {
   const calls = mockProvider(t, (body) => {
-    const text = body.messages[0].content[0].text;
+    const text = userContent(body)[0].text;
     if (text.includes("教研组长")) {
       return { reviews: [{ question_no: "2", student_answer: "12", key_points: ["列出步骤"], my_score: 4, chosen_score: 4, reason: "步骤完整", confidence: 0.9, needs_review: false }] };
     }
@@ -442,7 +443,7 @@ test("fine mode arbitrates only the questions the two passes disagree on", async
   assert.match(graded.result.overall_analysis, /1 题两次评判不一致/);
   assert.match(graded.result.overall_analysis, /1 题已复核确认/);
   assert.equal(calls.filter((body) => body.temperature === 0.5).length, 1);
-  assert.equal(calls.filter((body) => /教研组长/.test(body.messages[0].content[0].text)).length, 1);
+  assert.equal(calls.filter((body) => /教研组长/.test(userContent(body)[0].text)).length, 1);
 });
 
 test("fine mode keeps agreeing questions when the second pass fails outright", async (t) => {
@@ -456,7 +457,7 @@ test("fine mode keeps agreeing questions when the second pass fails outright", a
 
 test("a failed arbitration leaves disputes for the teacher instead of silently keeping one score", async (t) => {
   mockProvider(t, (body) => {
-    if (/教研组长/.test(body.messages[0].content[0].text)) return { fail: { status: 500, message: "arbiter down" } };
+    if (/教研组长/.test(userContent(body)[0].text)) return { fail: { status: 500, message: "arbiter down" } };
     return body.temperature === 0 ? passReply([["1", 5], ["2", 3]]) : passReply([["1", 5], ["2", 5]]);
   });
   const graded = await gradeWholePaper({ teacherAnswerImage: "teacher", studentImage: "student", expectedQuestions: expected(2), gradingMode: "fine" });
@@ -489,7 +490,7 @@ test("two agreeing passes settle a question even when both report low confidence
 
 test("arbiter agreeing with one pass settles the question on majority, not confidence", async (t) => {
   mockProvider(t, (body) => {
-    if (/教研组长/.test(body.messages[0].content[0].text)) {
+    if (/教研组长/.test(userContent(body)[0].text)) {
       return { reviews: [{ question_no: "1", my_score: 6, chosen_score: 6, confidence: 0.55, needs_review: false, reason: "一次项合并错误，给部分分" }] };
     }
     return body.temperature === 0
@@ -507,7 +508,7 @@ test("arbiter agreeing with one pass settles the question on majority, not confi
 
 test("three conflicting opinions with no majority stay in the teacher queue", async (t) => {
   mockProvider(t, (body) => {
-    if (/教研组长/.test(body.messages[0].content[0].text)) {
+    if (/教研组长/.test(userContent(body)[0].text)) {
       return { reviews: [{ question_no: "1", my_score: 4, chosen_score: 4, confidence: 0.45, needs_review: false, reason: "拿不准" }] };
     }
     return body.temperature === 0 ? passReply([["1", 5]], 10) : passReply([["1", 2]], 10);
@@ -522,7 +523,7 @@ test("three conflicting opinions with no majority stay in the teacher queue", as
 
 test("a single confident arbiter can still break a genuine three-way tie", async (t) => {
   mockProvider(t, (body) => {
-    if (/教研组长/.test(body.messages[0].content[0].text)) {
+    if (/教研组长/.test(userContent(body)[0].text)) {
       return { reviews: [{ question_no: "1", my_score: 4, chosen_score: 4, confidence: 0.92, needs_review: false, reason: "前两次都漏了单位" }] };
     }
     return body.temperature === 0 ? passReply([["1", 5]], 10) : passReply([["1", 2]], 10);

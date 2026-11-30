@@ -336,3 +336,13 @@ ALTER TABLE grading_results ADD COLUMN IF NOT EXISTS passes jsonb NOT NULL DEFAU
 
 CREATE INDEX IF NOT EXISTS grading_jobs_batch_mode_idx
   ON grading_jobs (batch_id, grading_mode);
+
+-- AI 调用配额：按教师账号 + 自然日累计，跨实例共用一份账本。
+-- 没有这道闸门时，脚本可以凭一个有效令牌无限刷 DeepSeek 调用与图片存储。
+CREATE TABLE IF NOT EXISTS ai_usage_daily (
+  account text NOT NULL,
+  day date NOT NULL DEFAULT CURRENT_DATE,
+  calls integer NOT NULL DEFAULT 0,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (account, day)
+);

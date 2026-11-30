@@ -6,7 +6,7 @@
   if (!session) return;
   document.querySelector('#teacherName').textContent = `${session.name || session.account} · 菜单`;
   const esc = (value) => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const state = { detail: null, stream: null, cameraReady: false, busy: false, route: 0, timer: null, photoTarget: null, fileTarget: null, pendingRoute: null, questionDrafts: new Map(), answerFiles: [], answerStitched: '', paper: null, gradingMode: null, modes: [], contestedOnly: false };
+  const state = { detail: null, stream: null, cameraReady: false, busy: false, route: 0, timer: null, photoTarget: null, fileTarget: null, pendingRoute: null, questionDrafts: new Map(), answerFiles: [], answerStitched: '', paper: null, gradingMode: null, modes: [], contestedOnly: false, rosterMode: false };
   const statusText = { draft: '待拍照', ready: '待批改', queued: '排队中', pending: '排队中', grading: '批改中', running: '批改中', done: '已完成', failed: '批改失败', needs_review: '需查看' };
   const ANSWER_MAX_SOURCE = 30 * 1024 * 1024;
   const STITCH_MAX_WIDTH = 2400; // 与单图压缩的最长边一致，避免拼接后被二次缩小。
@@ -581,6 +581,32 @@
     }
   }
 
+  function rosterSheetHtml() {
+    const d = state.detail, currentId = state.photoTarget?.studentId || '';
+    const taken = d.students.filter(s => pageFor(s.id)).length;
+    const rows = d.students.map((s, i) => {
+      const has = Boolean(pageFor(s.id));
+      return `<button type="button" class="roster-sheet-row${has ? ' is-taken' : ''}${s.id === currentId ? ' is-current' : ''}" data-roster-student="${esc(s.id)}"><span class="no">${esc(s.studentNo || String(i + 1))}</span><span class="who"><strong>${esc(s.name)}</strong><small>${has ? '已拍' : '未拍'}</small></span><span class="go">${has ? '重拍' : '拍摄'}</span></button>`;
+    }).join('');
+    return `<section class="roster-sheet" id="rosterSheet" role="dialog" aria-modal="true" aria-label="班级名单"><div class="roster-sheet-panel"><header class="roster-sheet-head"><div><h2>班级名单</h2><p>已拍 ${taken} / ${d.students.length} · 点学生直接拍或补拍</p></div><button type="button" class="roster-sheet-close" data-action="roster-close">关闭</button></header><div class="roster-sheet-list">${rows}</div></div></section>`;
+  }
+  function openRosterSheet() {
+    dismissRosterSheet();
+    state.rosterMode = true;
+    app.insertAdjacentHTML('beforeend', rosterSheetHtml());
+    app.querySelector('#rosterSheet .roster-sheet-close')?.focus();
+  }
+  function dismissRosterSheet() {
+    app.querySelector('#rosterSheet')?.remove();
+  }
+  function closeRosterSheet() {
+    dismissRosterSheet();
+    state.rosterMode = false;
+    if (!state.detail || state.cameraReady) return;
+    const next = state.detail.students.find(s => !pageFor(s.id));
+    if (next) renderCapture(next.id, state.route).catch(error => message(error.message));
+    else go('review', state.detail.exam.id);
+  }
   async function renderCapture(requestedId, token) {
     const d = state.detail;
     if (!editable()) { go('results',d.exam.id); return; }
@@ -590,7 +616,7 @@
     state.photoTarget = { examId:d.exam.id, studentId:student.id, captureOrder:index, name:student.name, replacement:!!pageFor(student.id) };
     document.body.classList.add('camera-mode');
     const rail = d.students.map((item, i) => `<span class="${i === index ? 'now' : pageFor(item.id) ? 'taken' : ''}"></span>`).join('');
-    app.innerHTML = `<section class="camera"><header class="camera-head"><div class="camera-top"><span>第 <b>${index+1}</b> / ${d.students.length} 位</span><a class="back" href="#review/${esc(d.exam.id)}">核对照片</a></div><div class="camera-who"><h1>${esc(student.name)}</h1><span class="number">${esc(student.studentNo || index+1)}</span></div><div class="capture-rail" aria-hidden="true">${rail}</div></header><div class="viewfinder"><video id="cameraVideo" autoplay playsinline muted></video><p class="camera-hint" id="cameraHint">正在打开后置摄像头…</p></div><footer><div class="camera-controls"><button data-action="gallery">从图库选</button><button class="shutter" data-action="shutter" aria-label="拍摄当前学生作业" disabled>拍照</button><button data-action="skip">${pageFor(student.id) ? '下一位' : '未交跳过'}</button></div><p class="camera-status">${pageFor(student.id) ? '正在替换此学生照片；保存成功后才覆盖。' : '请将整张作业放入画面，保存成功后自动进入下一位。'}</p></footer></section>`;
+    app.innerHTML = `<section class="camera"><header class="camera-head"><div class="camera-top"><span>第 <b>${index+1}</b> / ${d.students.length} 位</span><div class="camera-top-actions"><button type="button" class="roster-trigger" data-action="roster">名单</button><a class="back" href="#review/${esc(d.exam.id)}">核对照片</a></div></div><div class="camera-who"><h1>${esc(student.name)}</h1><span class="number">${esc(student.studentNo || index+1)}</span></div><div class="capture-rail" aria-hidden="true">${rail}</div></header><div class="viewfinder"><video id="cameraVideo" autoplay playsinline muted></video><p class="camera-hint" id="cameraHint">正在打开后置摄像头…</p></div><footer><div class="camera-controls"><button data-action="gallery">从图库选</button><button class="shutter" data-action="shutter" aria-label="拍摄当前学生作业" disabled>拍照</button><button data-action="skip">${state.rosterMode ? '跳过' : pageFor(student.id) ? '下一位' : '未交跳过'}</button></div><p class="camera-status">${state.rosterMode ? '名单模式：保存或跳过后返回名单，继续点学生上传。' : pageFor(student.id) ? '正在替换此学生照片；保存成功后才覆盖。' : '请将整张作业放入画面，保存成功后自动进入下一位。'}</p></footer></section>`;
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('当前环境无法打开摄像头，请使用 HTTPS 或从图库选择。');
       const stream = await navigator.mediaDevices.getUserMedia({ video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:2560}},audio:false });
@@ -610,6 +636,7 @@
     const token = ++state.route;
     state.photoTarget = null;
     state.paper = null;
+    state.rosterMode = false;
     clearTimeout(state.timer); stopCamera(); clearAnswerFiles(); message(); document.body.classList.remove('camera-mode');
     app.innerHTML = '<p class="empty">正在加载…</p>';
     const [view = 'list', examId, studentId] = route();
@@ -799,8 +826,18 @@
   async function savePhoto(image, target = {...state.photoTarget}) {
     await api('desk-capture',{...target,image});
     const index = state.detail.students.findIndex(s=>s.id===target.studentId);
-    const next = state.detail.students[index+1];
+    state.detail.pages = state.detail.pages.filter(p=>p.studentId!==target.studentId);
+    state.detail.pages.push({ id:`local-${target.studentId}`, studentId:target.studentId, captureOrder:index, status:'ready', error:'' });
+    state.detail.pages.sort((a,b)=>a.captureOrder-b.captureOrder);
     message(`${target.name}的照片已保存。`);
+    if (state.rosterMode) {
+      if (state.pendingRoute !== null) return;
+      state.busy=false;
+      stopCamera();
+      openRosterSheet();
+      return;
+    }
+    const next = state.detail.students[index+1];
     const destination = target.replacement || !next ? `#review/${target.examId}` : `#capture/${target.examId}/${next.id}`;
     if (state.pendingRoute !== null) return;
     state.busy=false;
@@ -831,7 +868,12 @@
     if(action==='paper') return setPaperMode(button.dataset.mode);
     if(action==='report') { generateStudentReport(button.dataset.student, button).catch(error => message(error.message)); return; }
     if(action==='gallery') { state.fileTarget={...state.photoTarget, route:state.route}; fileInput.value=''; fileInput.click(); return; }
-    if(action==='skip') { const i=state.detail.students.findIndex(s=>s.id===state.photoTarget.studentId); const next=state.detail.students[i+1]; go(next?'capture':'review',state.detail.exam.id,next?.id); return; }
+    if(action==='roster') { openRosterSheet(); return; }
+    if(action==='roster-close') { closeRosterSheet(); return; }
+    if(action==='skip') {
+      if (state.rosterMode) { stopCamera(); openRosterSheet(); return; }
+      const i=state.detail.students.findIndex(s=>s.id===state.photoTarget.studentId); const next=state.detail.students[i+1]; go(next?'capture':'review',state.detail.exam.id,next?.id); return;
+    }
     if(action==='delete-question') { button.closest('.question-row').remove(); markQuestionsDirty(); return; }
     if(action==='merge') {
       const rows=[...app.querySelectorAll('.question-row')].filter(row=>row.querySelector('[type=checkbox]').checked);
@@ -875,6 +917,20 @@
       }
       if(action==='retry') { await api('desk-retry',{examId:state.detail.exam.id}); state.busy=false; await navigate(); }
     });
+  });
+  document.addEventListener('click', event => {
+    const sheet = event.target.closest('#rosterSheet');
+    if (!sheet) return;
+    if (event.target === sheet) { closeRosterSheet(); return; }
+    const row = event.target.closest('[data-roster-student]');
+    if (!row || state.busy) return;
+    const studentId = row.dataset.rosterStudent;
+    dismissRosterSheet();
+    stopCamera();
+    renderCapture(studentId, state.route).catch(error => message(error.message));
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && app.querySelector('#rosterSheet')) closeRosterSheet();
   });
   fileInput.addEventListener('change',()=>{
     const target=state.fileTarget, file=fileInput.files[0]; state.fileTarget=null;

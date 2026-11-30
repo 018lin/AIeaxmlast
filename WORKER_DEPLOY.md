@@ -1,5 +1,8 @@
 # 批改 worker 部署与维护
 
+> 本文随仓库公开，**不要写入真实服务器地址、账号或密钥**。下文用 `<WORKER_HOST>` 与
+> `<SSH_USER>` 占位，实际值只保存在你自己的密码管理器或部署脚本的私有配置里。
+
 ## 为什么需要独立 worker
 
 Vercel 是请求级的无服务器环境，函数执行完进程就回收，跑不了常驻的批改轮询循环。
@@ -9,7 +12,7 @@ Vercel 是请求级的无服务器环境，函数执行完进程就回收，跑�
 
 | 项目 | 值 |
 | --- | --- |
-| 服务器 | `root@43.155.216.162`（Ubuntu 24.04，Node 22） |
+| 服务器 | `<SSH_USER>@<WORKER_HOST>`（Ubuntu 24.04，Node 22） |
 | 目录 | `/opt/scan-grading-worker` |
 | 服务 | systemd `scan-grading-worker.service`（已 enable，`Restart=always`） |
 | 入口 | `worker.js`（本仓库同名文件） |
@@ -29,6 +32,27 @@ Vercel 是请求级的无服务器环境，函数执行完进程就回收，跑�
   lib/answer-layout.js
   lib/whole-paper-worker.js
   .env
+```
+
+## 服务器安全基线（首次部署或换机时逐条确认）
+
+这台机器持有 Neon 与 DeepSeek 的密钥，一旦被登录就等于整套数据泄露。
+
+```bash
+# 1) 只允许密钥登录，禁用口令登录与 root 口令登录
+sudo sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication no/' /etc/ssh/sshd_config
+sudo sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin prohibit-password/' /etc/ssh/sshd_config
+sudo systemctl reload ssh
+
+# 2) 云厂商安全组/防火墙：22 端口只放行自己的出口 IP，其余全关
+sudo ufw allow from <你的办公网 IP> to any port 22 proto tcp
+sudo ufw default deny incoming && sudo ufw enable
+
+# 3) 关掉密码爆破面：装 fail2ban
+sudo apt-get install -y fail2ban && sudo systemctl enable --now fail2ban
+
+# 4) .env 权限
+sudo chmod 600 /opt/scan-grading-worker/.env
 ```
 
 ## 可用性判断：心跳表
@@ -60,20 +84,22 @@ cd /opt/scan-grading-worker && node --env-file=.env -e \
 ## 改代码后必须同步
 
 服务端跑的是 `/opt/scan-grading-worker` 里的副本，**不随 git push 自动更新**。
+
 修改以下任一文件后，需要重新上传并重启：
 
 `worker.js`、`db.js`、`schema.sql`、`lib/whole-paper-worker.js`、`lib/ai-grader.js`、`lib/answer-layout.js`（依赖变化时还有 `package.json`）
 
 ```bash
-scp worker.js db.js schema.sql root@43.155.216.162:/opt/scan-grading-worker/
-scp lib/whole-paper-worker.js lib/ai-grader.js lib/answer-layout.js root@43.155.216.162:/opt/scan-grading-worker/lib/
-ssh root@43.155.216.162 'systemctl restart scan-grading-worker'
+# 把 <WORKER_HOST> 换成实际地址，建议在 ~/.ssh/config 里配置 Host 别名
+scp worker.js db.js schema.sql <SSH_USER>@<WORKER_HOST>:/opt/scan-grading-worker/
+scp lib/whole-paper-worker.js lib/ai-grader.js lib/answer-layout.js <SSH_USER>@<WORKER_HOST>:/opt/scan-grading-worker/lib/
+ssh <SSH_USER>@<WORKER_HOST> 'systemctl restart scan-grading-worker'
 ```
 
 依赖有变动时补一次：
 
 ```bash
-ssh root@43.155.216.162 'cd /opt/scan-grading-worker && npm install --omit=dev'
+ssh <SSH_USER>@<WORKER_HOST> 'cd /opt/scan-grading-worker && npm install --omit=dev'
 ```
 
 ## 排障顺序

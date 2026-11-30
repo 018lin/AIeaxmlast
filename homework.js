@@ -1098,7 +1098,7 @@
             <header>
               <div>
                 <strong>${escapeHtml(question.questionNo)}｜${escapeHtml(question.questionType || "未标注题型")}</strong>
-                <span>${(question.knowledgePoints || []).join("、") || "未标注知识点"}</span>
+                <span>${escapeHtml((question.knowledgePoints || []).join("、")) || "未标注知识点"}</span>
               </div>
               <span class="result-badge result-pending">未批改</span>
             </header>

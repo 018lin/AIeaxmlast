@@ -1,5 +1,9 @@
 # AI数智作业平台
 
+> ⚠️ **接手本项目前先读 [`AGENTS.md`](./AGENTS.md)。**
+> 其中最重要的一条：**禁止重启任何服务器/进程，禁止未经确认重新部署**——
+> 重启会打断正在运行的批改任务并白白消耗 AI 额度。
+
 ## 本地运行
 
 ```bash
@@ -51,18 +55,38 @@ AUTH_SECRET=请替换为随机长字符串
 - `/api/ai-grade-history`：读取或清空当前账号的单题批改历史（需登录令牌）。
 - `/api/auth`：校验教师账号密码并返回教师信息与登录令牌。
 - `/api/mvp`：班级、学生、作业、批量阅卷等接口（需登录令牌，按账号隔离）。
-- `/api/uploads`：保存和读取上传图片。
-- `/api/pairs`：保存和读取题目答案对应关系。
 
-在 Vercel 项目中配置：
+> 旧版的 `/api/uploads` 与 `/api/pairs` 是完全免鉴权的遗留接口（无令牌即可读取他人图片、
+> 清空全站上传、无限写入数据库），前端已无调用方，已整体移除。需要图片能力请走 `/api/mvp`。
+
+在 Vercel 项目中配置（示例值全部是占位符，真实值只放在 Vercel 环境变量里）：
 
 ```text
-DEEPSEEK_API_KEY=your_deepseek_api_key_here
+DEEPSEEK_API_KEY=__CHANGE_ME__
 DEEPSEEK_MODEL=deepseek-v4-flash-vision-exp
 DATABASE_SSL=true
-TEACHERS=018:018018:018老师,test:111222:测试老师
-AUTH_SECRET=请替换为随机长字符串
+TEACHERS=teacher1:__CHANGE_ME__:示例老师
+AUTH_SECRET=__openssl rand -base64 48 的输出__
+AUTH_TOKEN_TTL_HOURS=24
+AI_DAILY_LIMIT=800
+AI_MAX_CONCURRENCY=2
 ```
+
+`AUTH_SECRET` 必须显式配置且不少于 32 字节；未配置时服务会使用进程内临时密钥，
+重启即全员掉线，多实例之间也不通用。轮换 `AUTH_SECRET` 会让所有已签发令牌立即失效。
+
+## 安全约束（改动前请先读）
+
+- **没有内置账号**：`TEACHERS` / `TEACHER_ACCOUNT` 未配置时登录一律失败，不会再回落到任何默认账号。
+- **禁用已泄露口令**：`018018`、`111222`、`123456`、`password`、`admin` 等曾出现在 `.env.example`
+  里的口令会被直接拒绝登录——它们等同于公开密码。
+- **登录限速**：同 IP+账号 10 分钟内失败 5 次即锁定 10 分钟（`LOGIN_*` 可调）。
+- **AI 配额**：每人每日 `AI_DAILY_LIMIT` 次、每 5 分钟 `AI_BURST_LIMIT` 次、单账号最多
+  `AI_MAX_CONCURRENCY` 个并发 AI 请求；每日计数落在 `ai_usage_daily` 表，跨实例累计。
+- **令牌有效期 24 小时**，存在 localStorage，因此页面禁止内联脚本（CSP `script-src 'self'`），
+  新增页面需要登录校验时请引入 `require-auth.js`，不要写内联 `<script>`。
+- **学生数据出境**：整卷批改会把学生答卷照片发送给 DeepSeek。若涉及未成年人个人信息，
+  请在隐私说明中向家长/学生披露，或改用自建模型通道。
 
 Neon Postgres 集成会自动配置 `POSTGRES_URL`。如果没有自动注入，也可以手动添加 `DATABASE_URL`。
 

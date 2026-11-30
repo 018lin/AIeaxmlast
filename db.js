@@ -429,6 +429,35 @@ async function deleteAiGradingHistory(account) {
   await getPool().query("DELETE FROM ai_grading_history WHERE teacher_account = $1", [account || ""]);
 }
 
+// 每日 AI 配额计数：落在 Postgres 里才能跨 Vercel 实例累计，
+// 内存计数器在无服务器环境会随实例消散。计数先加后判，超限的请求也会被记上，
+// 避免恶意调用在阈值附近反复试探。
+async function consumeAiQuota(account, limit) {
+  const dailyLimit = Number.isFinite(Number(limit)) && Number(limit) > 0 ? Math.floor(Number(limit)) : 0;
+
+  if (!account || !getDatabaseUrl()) {
+    return { ok: true, used: 0, limit: dailyLimit };
+  }
+
+  const result = await getPool().query(
+    `
+      INSERT INTO ai_usage_daily (account, day, calls, updated_at)
+      VALUES ($1, CURRENT_DATE, 1, now())
+      ON CONFLICT (account, day)
+      DO UPDATE SET calls = ai_usage_daily.calls + 1, updated_at = now()
+      RETURNING calls
+    `,
+    [account]
+  );
+  const used = Number(result.rows?.[0]?.calls || 0);
+
+  return {
+    ok: !dailyLimit || used <= dailyLimit,
+    used,
+    limit: dailyLimit,
+  };
+}
+
 function mapClass(row) {
   return {
     id: row.id,
@@ -1145,11 +1174,17 @@ function parseImportDataUrl(dataUrl) {
   return { mimeType, buffer };
 }
 
+// 名单导入只需要几百行；xlsx 0.18.x 已停止维护（原型污染/ReDoS 无修复版本），
+// 因此这里限制解析行数与单元格规模，把不可信文件的影响面压到最小。
+const MAX_IMPORT_ROWS = 2000;
+const MAX_IMPORT_COLUMNS = 32;
+const MAX_WORKSHEET_ROWS = MAX_IMPORT_ROWS + 50;
+
 function parseStudentRowsFromWorkbook(buffer, mimeType) {
   const isCsv = mimeType.includes("csv");
   const workbook = isCsv
-    ? XLSX.read(buffer.toString("utf8"), { type: "string" })
-    : XLSX.read(buffer, { type: "buffer" });
+    ? XLSX.read(buffer.toString("utf8"), { type: "string", sheetRows: MAX_WORKSHEET_ROWS })
+    : XLSX.read(buffer, { type: "buffer", sheetRows: MAX_WORKSHEET_ROWS });
   const sheetName = workbook.SheetNames[0];
 
   if (!sheetName) {
@@ -1160,10 +1195,19 @@ function parseStudentRowsFromWorkbook(buffer, mimeType) {
     header: 1,
     blankrows: false,
     defval: "",
-  });
+  }).slice(0, MAX_IMPORT_ROWS + 1);
+
+  if (matrix.some((row) => Array.isArray(row) && row.length > MAX_IMPORT_COLUMNS)) {
+    throw new Error(`名单列数过多，请控制在 ${MAX_IMPORT_COLUMNS} 列以内。`);
+  }
+
   const rows = matrix
-    .map((row) => (Array.isArray(row) ? row.map(normalizeCell) : []))
+    .map((row) => (Array.isArray(row) ? row.slice(0, MAX_IMPORT_COLUMNS).map(normalizeCell) : []))
     .filter((row) => row.some(Boolean));
+
+  if (rows.length > MAX_IMPORT_ROWS) {
+    throw new Error(`名单最多支持 ${MAX_IMPORT_ROWS} 行，请拆分后导入。`);
+  }
 
   if (!rows.length) {
     throw new Error("Excel 文件中没有学生数据。");
@@ -4572,6 +4616,7 @@ module.exports = {
   assertTemplateOwnership,
   claimNextGradingJob,
   completeGradingJob,
+  consumeAiQuota,
   createClass,
   createAiGradingHistory,
   createExam,

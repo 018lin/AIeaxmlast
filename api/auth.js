@@ -1,4 +1,5 @@
 const { authenticate } = require("../lib/auth");
+const { clientIp } = require("../lib/rate-limit");
 
 function sendJson(response, statusCode, payload) {
   response.statusCode = statusCode;
@@ -41,6 +42,11 @@ module.exports = async function handler(request, response) {
     return;
   }
 
-  const result = authenticate(payload);
+  const result = authenticate(payload, { ip: clientIp(request) });
+
+  if (result.retryAfter) {
+    response.setHeader("Retry-After", String(result.retryAfter));
+  }
+
   sendJson(response, result.statusCode, result.payload);
 };

@@ -2,7 +2,7 @@
   const SESSION_KEY = "aihw.auth.session.v1";
   const CLASS_STORAGE_KEY = "aihw.defaultClassId.v1";
   const AVATAR_KEY_PREFIX = "aihw.avatar.v1.";
-  const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+  const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
   const ALLOWED_PAGES = [
     "desk.html",
